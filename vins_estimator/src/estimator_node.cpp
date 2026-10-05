@@ -95,6 +95,18 @@ void update()
 
 }
 
+// Патч 13.17 (2026-10-05): потолок очереди кадров фич. Солвер, не успевающий за трекером, копил
+// feature_buf без предела: борт Orin, фичи 29 Гц, солвер ~18 кадров/с — /odometry отстала от кадров
+// на 37 с к концу двухминутной прогулки. Старые кадры выбрасываются из ГОЛОВЫ очереди: их IMU
+// остаются в imu_buf и уходят в предынтеграцию следующего кадра (интервал длиннее, IMU не теряется).
+static const double MAX_FEATURE_LAG = 0.3;   // с — допустимый разброс штампов в очереди
+static long feature_dropped = 0;
+
+static double stampOf(const sensor_msgs::msg::PointCloud::SharedPtr &m)
+{
+    return m->header.stamp.sec + m->header.stamp.nanosec * (1e-9);
+}
+
 std::vector<std::pair<std::vector<sensor_msgs::msg::Imu::SharedPtr>, sensor_msgs::msg::PointCloud::SharedPtr>>
 getMeasurements()
 {
@@ -104,6 +116,21 @@ getMeasurements()
     {
         if (imu_buf.empty() || feature_buf.empty())
             return measurements;
+
+        const double newest = stampOf(feature_buf.back());
+        int dropped_now = 0;
+        while (feature_buf.size() > 1 && newest - stampOf(feature_buf.front()) > MAX_FEATURE_LAG)
+        {
+            feature_buf.pop();
+            dropped_now++;
+        }
+        if (dropped_now)
+        {
+            feature_dropped += dropped_now;
+            RCUTILS_LOG_WARN_THROTTLE(RCUTILS_STEADY_TIME, 5000,
+                                      "солвер не успевает: очередь фич > %.1f с, выброшено кадров %ld (всего)",
+                                      MAX_FEATURE_LAG, feature_dropped);
+        }
 
         if (!((imu_buf.back()->header.stamp.sec+imu_buf.back()->header.stamp.nanosec * (1e-9)) > (feature_buf.front()->header.stamp.sec+feature_buf.front()->header.stamp.nanosec * (1e-9)) + estimator.td))
         {
