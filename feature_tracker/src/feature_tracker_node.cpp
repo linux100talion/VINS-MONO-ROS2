@@ -263,7 +263,10 @@ int main(int argc, char **argv)
         }
     }
 
-    auto sub_img = n->create_subscription<sensor_msgs::msg::Image>(IMAGE_TOPIC, rclcpp::QoS(rclcpp::KeepLast(100)), img_callback);
+    // Патч 13.17 (2026-10-05): очередь кадров 100 → 2. Трекер, не успевающий за камерой, при
+    // глубине 100 работал по кадрам из полной очереди — /feature отставал на 3.3 с (борт, 30 кадров,
+    // ~18 обработанных/с). С глубиной 2 лишние кадры пропускаются, отставание — не больше кадра.
+    auto sub_img = n->create_subscription<sensor_msgs::msg::Image>(IMAGE_TOPIC, rclcpp::QoS(rclcpp::KeepLast(2)), img_callback);
 
     pub_img = n->create_publisher<sensor_msgs::msg::PointCloud>("feature", 1000);
     pub_match = n->create_publisher<sensor_msgs::msg::Image>("feature_img",1000);

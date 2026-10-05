@@ -78,17 +78,79 @@ void FeatureTracker::addPoints()
     }
 }
 
+#ifdef FT_HAVE_CUDA
+// Патч 13.17 (2026-10-05): CUDA-путь. На борту (Orin, 30 кадров 1280×720) CPU-трекер упирался
+// в одно ядро (~18 кадров/с из 30), очередь кадров стояла полной — /feature отставал на 3.3 с.
+// Кадр загружается на GPU один раз; CLAHE, LK и goodFeatures — там же; на CPU — только точки.
+void FeatureTracker::uploadGpu(const cv::Mat &_img)
+{
+    if (!g_lk_)
+    {
+        g_clahe_ = cv::cuda::createCLAHE(3.0, cv::Size(8, 8));
+        g_lk_ = cv::cuda::SparsePyrLKOpticalFlow::create(cv::Size(21, 21), 3, 30);
+        // maxCorners = MAX_CNT, берём первые n: отбор жадный по убыванию качества, префикс
+        // списка для MAX_CNT совпадает со списком для n (как maxCorners у CPU-версии)
+        g_gftt_ = cv::cuda::createGoodFeaturesToTrackDetector(CV_8UC1, MAX_CNT, 0.01, MIN_DIST);
+    }
+    if (EQUALIZE)
+    {
+        g_raw_.upload(_img);
+        g_clahe_->apply(g_raw_, g_forw_);
+    }
+    else
+        g_forw_.upload(_img);
+}
+
+void FeatureTracker::trackGpu(vector<uchar> &status)
+{
+    const int n = cur_pts.size();
+    g_prev_pts_.upload(cv::Mat(1, n, CV_32FC2, cur_pts.data()));
+    g_lk_->calc(g_cur_, g_forw_, g_prev_pts_, g_next_pts_, g_status_);
+    cv::Mat next, st;
+    g_next_pts_.download(next);
+    g_status_.download(st);
+    forw_pts.assign(next.ptr<cv::Point2f>(), next.ptr<cv::Point2f>() + n);
+    status.assign(st.ptr<uchar>(), st.ptr<uchar>() + n);
+}
+
+void FeatureTracker::detectGpu(int n_max_cnt)
+{
+    g_mask_.upload(mask);
+    g_gftt_->detect(g_forw_, g_corners_, g_mask_);
+    n_pts.clear();
+    if (g_corners_.empty())
+        return;
+    cv::Mat c;
+    g_corners_.download(c);
+    const int k = std::min(n_max_cnt, c.cols);
+    n_pts.assign(c.ptr<cv::Point2f>(), c.ptr<cv::Point2f>() + k);
+}
+#endif
+
 void FeatureTracker::readImage(const cv::Mat &_img, double _cur_time)
 {
     cv::Mat img;
     TicToc t_r;
     cur_time = _cur_time;
+#ifdef FT_HAVE_CUDA
+    const bool gpu = USE_GPU;
+#else
+    const bool gpu = false;
+#endif
 
-    if (EQUALIZE)
+    if (gpu)
     {
-        cv::Ptr<cv::CLAHE> clahe = cv::createCLAHE(3.0, cv::Size(8, 8));
+#ifdef FT_HAVE_CUDA
+        uploadGpu(_img);
+#endif
+        img = _img;   // CPU-копия кадра — только размеры/отладка; трекинг идёт по GPU-кадрам
+    }
+    else if (EQUALIZE)
+    {
+        if (!clahe_)
+            clahe_ = cv::createCLAHE(3.0, cv::Size(8, 8));
         TicToc t_c;
-        clahe->apply(_img, img);
+        clahe_->apply(_img, img);
         RCUTILS_LOG_DEBUG("CLAHE costs: %fms", t_c.toc());
     }
     else
@@ -110,6 +172,11 @@ void FeatureTracker::readImage(const cv::Mat &_img, double _cur_time)
         TicToc t_o;
         vector<uchar> status;
         vector<float> err;
+#ifdef FT_HAVE_CUDA
+        if (gpu)
+            trackGpu(status);
+        else
+#endif
         cv::calcOpticalFlowPyrLK(cur_img, forw_img, cur_pts, forw_pts, status, err, cv::Size(21, 21), 3);
 
         for (int i = 0; i < int(forw_pts.size()); i++)
@@ -146,6 +213,11 @@ void FeatureTracker::readImage(const cv::Mat &_img, double _cur_time)
                 RCUTILS_LOG_INFO("mask type wrong ");
             if (mask.size() != forw_img.size())
                 RCUTILS_LOG_INFO("wrong size ");
+#ifdef FT_HAVE_CUDA
+            if (gpu)
+                detectGpu(n_max_cnt);
+            else
+#endif
             cv::goodFeaturesToTrack(forw_img, n_pts, MAX_CNT - forw_pts.size(), 0.01, MIN_DIST, mask);
         }
         else
@@ -163,6 +235,10 @@ void FeatureTracker::readImage(const cv::Mat &_img, double _cur_time)
     prev_un_pts = cur_un_pts;
     cur_img = forw_img;
     cur_pts = forw_pts;
+#ifdef FT_HAVE_CUDA
+    if (gpu)
+        g_cur_.swap(g_forw_);   // текущий кадр (GPU) становится прошлым, без копирования
+#endif
     undistortedPoints();
     prev_time = cur_time;
 }

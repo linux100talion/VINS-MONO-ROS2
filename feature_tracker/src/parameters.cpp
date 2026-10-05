@@ -16,6 +16,7 @@ int ROW;
 int COL;
 int FOCAL_LENGTH;
 int FISHEYE;
+int USE_GPU;
 bool PUB_THIS_FRAME;
 
 template <typename T>
@@ -59,6 +60,16 @@ void readParameters(rclcpp::Node::SharedPtr &n)
     SHOW_TRACK = fsSettings["show_track"];
     EQUALIZE = fsSettings["equalize"];
     FISHEYE = fsSettings["fisheye"];
+    // Патч 13.17 (2026-10-05): трекер на CUDA (CLAHE + LK + goodFeatures). Ключа нет — 0 (CPU).
+    USE_GPU = fsSettings["use_gpu"];
+#ifndef FT_HAVE_CUDA
+    if (USE_GPU)
+    {
+        RCUTILS_LOG_WARN("use_gpu: 1, но OpenCV без cudaoptflow/cudaimgproc — трекер на CPU");
+        USE_GPU = 0;
+    }
+#endif
+    RCUTILS_LOG_INFO("feature tracker: %s", USE_GPU ? "GPU (CUDA)" : "CPU");
     if (FISHEYE == 1)
         FISHEYE_MASK = VINS_FOLDER_PATH + "config/fisheye_mask.jpg";
     CAM_NAMES.push_back(config_file);

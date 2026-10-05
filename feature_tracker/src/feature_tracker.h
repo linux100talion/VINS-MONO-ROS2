@@ -15,6 +15,13 @@
 #include "camodocal/camera_models/PinholeCamera.h"
 
 #include "parameters.h"
+
+// Патч 13.17: CUDA-путь трекера (use_gpu в конфиге); FT_HAVE_CUDA — в parameters.h.
+#ifdef FT_HAVE_CUDA
+#include <opencv2/core/cuda.hpp>
+#include <opencv2/cudaimgproc.hpp>
+#include <opencv2/cudaoptflow.hpp>
+#endif
 #include "tic_toc.h"
 
 using namespace std;
@@ -63,4 +70,19 @@ class FeatureTracker
     double prev_time;
 
     static int n_id;
+
+  private:
+    // CPU-путь: CLAHE создаётся один раз (раньше — на каждом кадре)
+    cv::Ptr<cv::CLAHE> clahe_;
+#ifdef FT_HAVE_CUDA
+    // GPU-путь: кадры живут на GPU, на CPU только точки. g_cur_ — прошлый кадр (после CLAHE),
+    // g_forw_ — текущий; в конце readImage меняются местами (без аллокаций на кадре)
+    void uploadGpu(const cv::Mat &_img);
+    void trackGpu(vector<uchar> &status);
+    void detectGpu(int n_max_cnt);
+    cv::cuda::GpuMat g_raw_, g_cur_, g_forw_, g_mask_, g_prev_pts_, g_next_pts_, g_status_, g_corners_;
+    cv::Ptr<cv::cuda::CLAHE> g_clahe_;
+    cv::Ptr<cv::cuda::SparsePyrLKOpticalFlow> g_lk_;
+    cv::Ptr<cv::cuda::CornersDetector> g_gftt_;
+#endif
 };
