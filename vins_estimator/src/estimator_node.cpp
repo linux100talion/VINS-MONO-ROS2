@@ -119,7 +119,10 @@ getMeasurements()
 
         const double newest = stampOf(feature_buf.back());
         int dropped_now = 0;
-        while (feature_buf.size() > 1 && newest - stampOf(feature_buf.front()) > MAX_FEATURE_LAG)
+        // 2026-12-23: кадр законно ждёт в очереди свой IMU на время сдвига td — это ожидание в отставание солвера не
+        // считается (иначе при td больше потолка выбрасывался каждый кадр и одометрия молчала до конца полёта)
+        const double lag_max = MAX_FEATURE_LAG + std::max(0.0, estimator.td);
+        while (feature_buf.size() > 1 && newest - stampOf(feature_buf.front()) > lag_max)
         {
             feature_buf.pop();
             dropped_now++;

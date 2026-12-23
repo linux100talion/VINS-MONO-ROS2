@@ -34,6 +34,7 @@ extern std::string EX_CALIB_RESULT_PATH;
 extern std::string VINS_RESULT_PATH;
 extern std::string IMU_TOPIC;
 extern double TD;
+const double TD_SPAN = 0.25;   // с: границы онлайн-оценки сдвига времени вокруг TD конфига (патч 13.17, estimator.cpp)
 extern double TR;
 extern int ESTIMATE_TD;
 extern int ROLLING_SHUTTER;

@@ -714,6 +714,14 @@ void Estimator::optimization()
     {
         problem.AddParameterBlock(para_Td[0], 1);
         //problem.SetParameterBlockConstant(para_Td[0]);
+        // Патч 13.17 (2026-12-23): границы сдвига времени камера–IMU. Сразу после инициализации на коротком окне без
+        // движения в кадре сдвиг почти не наблюдаем, и первая оптимизация ставит что угодно: за день вылетов в симе
+        // 0.03, 0.18, -0.50, 0.60 с при настоящих 0.03 (дальше сходится за секунды). 0.60 с оказалось длиннее потолка
+        // очереди кадров (estimator_node.cpp, MAX_FEATURE_LAG): каждый кадр выбрасывался раньше, чем доходил его IMU, —
+        // одно сообщение одометрии и тишина до конца полёта (13.17: runs/2026-12-23/joy_15_57_novice_test).
+        // Сдвиг держим в TD_SPAN от значения конфига: настоящий сдвиг датчиков — сотые секунды.
+        problem.SetParameterLowerBound(para_Td[0], 0, TD - TD_SPAN);
+        problem.SetParameterUpperBound(para_Td[0], 0, TD + TD_SPAN);
     }
 
     TicToc t_whole, t_prepare;
