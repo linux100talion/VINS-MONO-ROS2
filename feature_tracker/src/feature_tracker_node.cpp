@@ -40,19 +40,19 @@ bool init_pub = 0;
 // публикациями feature отбраковки по фундаментальной матрице нет — выбросы LK в парах возможны.
 // Очередь 1 и лучшее-из-возможного: получателю нужна последняя пара, а не все.
 static double flow_prev_time = -1.0;   // штамп прошлого кадра, прошедшего readImage; < 0 — пары не с чем считать
+// Пиксели точек прошлого кадра по id. Пара собирается ПО ID, а не по месту в векторах: на кадрах публикации feature
+// setMask пересортировывает forw_pts по возрасту точек, и prev_pts с cur_pts после этого идут в разном порядке
+// (первая версия брала по месту — на каждом третьем кадре пары склеивались из разных точек; вылет
+// runs/2026-12-29/turn_shared_tracker/pilot_like_turn_17_04_novice_test: шум курса канала в десятки раз выше штатного).
+static std::map<int, cv::Point2f> flow_prev_pts;
 
 static void publish_flow(const sensor_msgs::msg::Image::SharedPtr &img_msg, double cur_time)
 {
     const double dt = flow_prev_time > 0.0 ? cur_time - flow_prev_time : -1.0;
     flow_prev_time = cur_time;
-    if (dt <= 0.0)
-        return;
-    const auto &prev = trackerData[0].prev_pts;
     const auto &cur = trackerData[0].cur_pts;
     const auto &ids = trackerData[0].ids;
-    const size_t n = std::min(prev.size(), std::min(cur.size(), ids.size()));   // новые точки дописаны в хвост cur
-    if (n == 0)
-        return;
+    const size_t n = std::min(cur.size(), ids.size());
     sensor_msgs::msg::PointCloud flow;
     flow.header = img_msg->header;
     flow.header.frame_id = "world";
@@ -60,18 +60,27 @@ static void publish_flow(const sensor_msgs::msg::Image::SharedPtr &img_msg, doub
     id_of_point.name = "id";
     u_prev.name = "u_prev";
     v_prev.name = "v_prev";
-    flow.points.reserve(n);
+    std::map<int, cv::Point2f> now;
     for (size_t j = 0; j < n; j++)
     {
+        if (ids[j] < 0)
+            continue;
+        now[ids[j]] = cur[j];
+        const auto it = flow_prev_pts.find(ids[j]);
+        if (dt <= 0.0 || it == flow_prev_pts.end())
+            continue;
         geometry_msgs::msg::Point32 p;
         p.x = cur[j].x;
         p.y = cur[j].y;
         p.z = static_cast<float>(dt);
         flow.points.push_back(p);
         id_of_point.values.push_back(ids[j]);
-        u_prev.values.push_back(prev[j].x);
-        v_prev.values.push_back(prev[j].y);
+        u_prev.values.push_back(it->second.x);
+        v_prev.values.push_back(it->second.y);
     }
+    flow_prev_pts.swap(now);
+    if (flow.points.empty())
+        return;
     flow.channels.push_back(id_of_point);
     flow.channels.push_back(u_prev);
     flow.channels.push_back(v_prev);
@@ -96,6 +105,7 @@ void img_callback_impl(const sensor_msgs::msg::Image::SharedPtr img_msg)
         last_image_time = 0;
         pub_count = 1;
         flow_prev_time = -1.0;
+        flow_prev_pts.clear();
         std_msgs::msg::Bool restart_flag;
         restart_flag.data = true;
         pub_restart->publish(restart_flag);
