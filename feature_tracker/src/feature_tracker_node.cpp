@@ -18,6 +18,7 @@ queue<sensor_msgs::msg::Image::ConstPtr> img_buf;
 rclcpp::Publisher<sensor_msgs::msg::PointCloud>::SharedPtr pub_img;
 rclcpp::Publisher<sensor_msgs::msg::Image>::SharedPtr pub_match;
 rclcpp::Publisher<std_msgs::msg::Bool>::SharedPtr pub_restart;
+rclcpp::Publisher<sensor_msgs::msg::PointCloud>::SharedPtr pub_flow;
 
 FeatureTracker trackerData[NUM_OF_CAM];
 double first_image_time;
@@ -25,6 +26,57 @@ int pub_count = 1;
 bool first_image_flag = true;
 double last_image_time = 0;
 bool init_pub = 0;
+
+// Патч 13.17 (2026-12-29): ОБЩИЙ ТРЕКЕР. Трекер ведёт точки на КАЖДОМ кадре (LK), а в feature отдаёт их только с
+// частотой freq — для оценщика. Сдвиги точек между соседними кадрами нужны и другим процессам (полнокадровый канал
+// перцепции 13.17 считал их сам вторым поиском точек и вторым LK по тому же кадру). С pub_flow: 1 на каждом
+// обработанном кадре в топик feature_flow идут пары «точка на прошлом кадре — на текущем»:
+//   header.stamp        штамп текущего кадра
+//   points[i].x, .y     пиксель точки на текущем кадре (сырой кадр, без снятия дисторсии)
+//   points[i].z         шаг от прошлого обработанного кадра, с (одинаков у всех точек)
+//   channels[0]         id точки (как в feature)
+//   channels[1], [2]    пиксель той же точки на прошлом кадре: u, v
+// Только точки, прожившие LK с прошлого кадра; новые (только что найденные) пары не имеют. На кадрах между
+// публикациями feature отбраковки по фундаментальной матрице нет — выбросы LK в парах возможны.
+// Очередь 1 и лучшее-из-возможного: получателю нужна последняя пара, а не все.
+static double flow_prev_time = -1.0;   // штамп прошлого кадра, прошедшего readImage; < 0 — пары не с чем считать
+
+static void publish_flow(const sensor_msgs::msg::Image::SharedPtr &img_msg, double cur_time)
+{
+    const double dt = flow_prev_time > 0.0 ? cur_time - flow_prev_time : -1.0;
+    flow_prev_time = cur_time;
+    if (dt <= 0.0)
+        return;
+    const auto &prev = trackerData[0].prev_pts;
+    const auto &cur = trackerData[0].cur_pts;
+    const auto &ids = trackerData[0].ids;
+    const size_t n = std::min(prev.size(), std::min(cur.size(), ids.size()));   // новые точки дописаны в хвост cur
+    if (n == 0)
+        return;
+    sensor_msgs::msg::PointCloud flow;
+    flow.header = img_msg->header;
+    flow.header.frame_id = "world";
+    sensor_msgs::msg::ChannelFloat32 id_of_point, u_prev, v_prev;
+    id_of_point.name = "id";
+    u_prev.name = "u_prev";
+    v_prev.name = "v_prev";
+    flow.points.reserve(n);
+    for (size_t j = 0; j < n; j++)
+    {
+        geometry_msgs::msg::Point32 p;
+        p.x = cur[j].x;
+        p.y = cur[j].y;
+        p.z = static_cast<float>(dt);
+        flow.points.push_back(p);
+        id_of_point.values.push_back(ids[j]);
+        u_prev.values.push_back(prev[j].x);
+        v_prev.values.push_back(prev[j].y);
+    }
+    flow.channels.push_back(id_of_point);
+    flow.channels.push_back(u_prev);
+    flow.channels.push_back(v_prev);
+    pub_flow->publish(flow);
+}
 
 void img_callback_impl(const sensor_msgs::msg::Image::SharedPtr img_msg)
 {
@@ -43,6 +95,7 @@ void img_callback_impl(const sensor_msgs::msg::Image::SharedPtr img_msg)
         first_image_flag = true; 
         last_image_time = 0;
         pub_count = 1;
+        flow_prev_time = -1.0;
         std_msgs::msg::Bool restart_flag;
         restart_flag.data = true;
         pub_restart->publish(restart_flag);
@@ -124,6 +177,9 @@ void img_callback_impl(const sensor_msgs::msg::Image::SharedPtr img_msg)
         if (!completed)
             break;
     }
+
+    if (PUB_FLOW)
+        publish_flow(img_msg, img_msg->header.stamp.sec + img_msg->header.stamp.nanosec * (1e-9));
 
    if (PUB_THIS_FRAME)
    {
@@ -271,6 +327,7 @@ int main(int argc, char **argv)
     pub_img = n->create_publisher<sensor_msgs::msg::PointCloud>("feature", 1000);
     pub_match = n->create_publisher<sensor_msgs::msg::Image>("feature_img",1000);
     pub_restart = n->create_publisher<std_msgs::msg::Bool>("restart",1000);
+    pub_flow = n->create_publisher<sensor_msgs::msg::PointCloud>("feature_flow", rclcpp::SensorDataQoS().keep_last(1));
     /*
     if (SHOW_TRACK)
         cv::namedWindow("vis", cv::WINDOW_NORMAL);

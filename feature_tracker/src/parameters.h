@@ -29,6 +29,7 @@ extern int STEREO_TRACK;
 extern int EQUALIZE;
 extern int FISHEYE;
 extern int USE_GPU;
+extern int PUB_FLOW;
 extern bool PUB_THIS_FRAME;
 
 void readParameters(rclcpp::Node::SharedPtr &n);

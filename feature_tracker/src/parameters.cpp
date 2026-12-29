@@ -17,6 +17,7 @@ int COL;
 int FOCAL_LENGTH;
 int FISHEYE;
 int USE_GPU;
+int PUB_FLOW;
 bool PUB_THIS_FRAME;
 
 template <typename T>
@@ -70,6 +71,10 @@ void readParameters(rclcpp::Node::SharedPtr &n)
     }
 #endif
     RCUTILS_LOG_INFO("feature tracker: %s", USE_GPU ? "GPU (CUDA)" : "CPU");
+    // Патч 13.17 (2026-12-29): общий трекер — пары точек соседних кадров на каждом кадре в топик feature_flow
+    // (feature_tracker_node.cpp: publish_flow). Ключа нет — 0 (не публиковать).
+    PUB_FLOW = fsSettings["pub_flow"];
+    RCUTILS_LOG_INFO("feature_flow (пары точек на каждом кадре): %s", PUB_FLOW ? "публикуется" : "выкл");
     if (FISHEYE == 1)
         FISHEYE_MASK = VINS_FOLDER_PATH + "config/fisheye_mask.jpg";
     CAM_NAMES.push_back(config_file);
